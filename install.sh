@@ -1,24 +1,50 @@
 #!/usr/bin/env bash
-# Prepare and enroll the modified VBIOS loader profile using the separate Vix Loader.
+# Interactively prepare, enroll, and reconcile a Vix Loader profile.
 # Run as the normal user; privileged operations are invoked through sudo.
 
 set -Eeuo pipefail
-
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "$SCRIPT_DIR/common.sh"
 
 command -v sudo >/dev/null 2>&1 || fail "sudo is required."
 command -v bootctl >/dev/null 2>&1 || fail "bootctl is required."
-[[ -d "$LOADER_DIR" ]] || fail "Vix Loader directory not found: $LOADER_DIR"
+
+printf '\n========================================\n'
+printf '      NVIDIA VBIOS RUNNER - INSTALL\n'
+printf '========================================\n'
+
+prompt_directory LOADER_DIR "Vix Loader project directory" "$(expand_path "$DEFAULT_LOADER_DIR")"
+prompt_file_path LOADER_NVBios "Vix Loader CLI executable" "$LOADER_DIR/nvbios"
 [[ -x "$LOADER_NVBios" ]] || fail "Loader CLI is missing or not executable: $LOADER_NVBios"
-[[ -s "$MODIFIED_ROM" ]] || fail "Modified ROM not found or empty: $MODIFIED_ROM (run ./build.sh first)"
-[[ -d "$DRIVER_SOURCE" ]] || fail "NVIDIA driver source directory not found: $DRIVER_SOURCE"
-[[ -d "$ESP" ]] || fail "EFI system partition mount point not found: $ESP"
 
-KERNEL="$(uname -r)"
+prompt_directory ROM_ROOT "ROM search root (subdirectories are searched)" "$(expand_path "$DEFAULT_ROM_ROOT")"
+select_file_from_tree MODIFIED_ROM "$ROM_ROOT" "Select the modified ROM to install"
 
-# Return IDs for generated NVIDIA VBIOS systemd-boot entries only.
+prompt_directory DRIVER_SOURCE "NVIDIA driver source directory" "$DEFAULT_DRIVER_SOURCE"
+prompt_directory ESP "EFI system partition mount directory" "$DEFAULT_ESP"
+
+default_output_dir="$LOADER_DIR/$(basename -- "$MODIFIED_ROM")-profile"
+prompt_directory OUTPUT_DIR "Output directory for generated loader profile and files" "$default_output_dir" create
+prompt_file_path PROFILE "Profile JSON path" "$OUTPUT_DIR/profile.json"
+
+prompt_value DEVICE "GPU PCI device address" "$DEFAULT_DEVICE"
+prompt_value BOOT_BACKEND "Boot backend" "$DEFAULT_BOOT_BACKEND"
+prompt_value INITRAMFS "Initramfs generator" "$DEFAULT_INITRAMFS"
+prompt_value USERSPACE "Userspace package manager" "pacman"
+prompt_value KERNEL "Kernel version to reconcile" "$(uname -r)"
+
+[[ -s "$MODIFIED_ROM" ]] || fail "Selected ROM does not exist or is empty: $MODIFIED_ROM"
+[[ -d "$DRIVER_SOURCE" ]] || fail "Driver source directory does not exist: $DRIVER_SOURCE"
+[[ -d "$ESP" ]] || fail "EFI mount directory does not exist: $ESP"
+
+printf '\n===== INSTALL CONFIGURATION =====\n'
+printf 'Loader project: %s\nLoader CLI:     %s\nSelected ROM:   %s\nDriver source:  %s\nESP:            %s\nOutput dir:     %s\nProfile:        %s\nGPU device:     %s\nBoot backend:   %s\nInitramfs:      %s\nUserspace:      %s\nKernel:         %s\n\n' \
+    "$LOADER_DIR" "$LOADER_NVBios" "$MODIFIED_ROM" "$DRIVER_SOURCE" "$ESP" \
+    "$OUTPUT_DIR" "$PROFILE" "$DEVICE" "$BOOT_BACKEND" "$INITRAMFS" "$USERSPACE" "$KERNEL"
+
+confirm_action "Proceed with loader preparation, enrollment, and reconciliation?" || fail "Installation cancelled by user."
+
 get_vbios_entry_ids() {
     sudo bootctl list --no-pager | awk '
         /^[[:space:]]*id:/ {
@@ -28,24 +54,13 @@ get_vbios_entry_ids() {
     ' | sort -u
 }
 
-# Snapshot existing entries before preparing/enrolling the new generation.
 mapfile -t PREVIOUS_VBIOS_ENTRIES < <(get_vbios_entry_ids)
-
-printf '\n===== NVIDIA VBIOS RUNNER: INSTALL =====\n'
-printf 'Runner:        %s\n' "$RUNNER_DIR"
-printf 'Vix Loader:    %s\n' "$LOADER_DIR"
-printf 'Loader CLI:    %s\n' "$LOADER_NVBios"
-printf 'Device:        %s\n' "$DEVICE"
-printf 'Driver source: %s\n' "$DRIVER_SOURCE"
-printf 'Kernel:        %s\n' "$KERNEL"
-printf 'Modified ROM:  %s\n' "$MODIFIED_ROM"
-printf 'Output:        %s\n\n' "$OUTPUT_DIR"
 
 sudo "$LOADER_NVBios" system prepare \
     --device "$DEVICE" \
     "$MODIFIED_ROM" \
     --driver-source "$DRIVER_SOURCE" \
-    --userspace pacman \
+    --userspace "$USERSPACE" \
     --boot-backend "$BOOT_BACKEND" \
     --initramfs "$INITRAMFS" \
     --esp "$ESP" \
@@ -54,23 +69,15 @@ sudo "$LOADER_NVBios" system prepare \
 [[ -s "$PROFILE" ]] || fail "Prepared profile was not created: $PROFILE"
 
 sudo "$LOADER_NVBios" system enroll --profile "$PROFILE"
-
-sudo "$LOADER_NVBios" system reconcile \
-    --kernel "$KERNEL" \
-    --select-default
+sudo "$LOADER_NVBios" system reconcile --kernel "$KERNEL" --select-default
 
 printf '\n===== LOADER STATUS =====\n'
 sudo "$LOADER_NVBios" system status
-
 printf '\n===== SYSTEMD-BOOT ENTRIES =====\n'
 sudo bootctl list --no-pager
-
 printf '\n===== DEFAULT BOOT ENTRY =====\n'
 sudo bootctl status --no-pager
 
-# Offer cleanup only after the new profile has been reconciled and entries
-# have been displayed. Only consider old vbios-*.conf entries that still
-# exist and are not part of the newly-created entry set.
 mapfile -t CURRENT_VBIOS_ENTRIES < <(get_vbios_entry_ids)
 NEW_VBIOS_ENTRIES=()
 OLD_VBIOS_ENTRIES=()
@@ -78,75 +85,53 @@ OLD_VBIOS_ENTRIES=()
 for current_id in "${CURRENT_VBIOS_ENTRIES[@]}"; do
     was_present=false
     for previous_id in "${PREVIOUS_VBIOS_ENTRIES[@]}"; do
-        if [[ "$current_id" == "$previous_id" ]]; then
-            was_present=true
-            break
-        fi
+        [[ "$current_id" == "$previous_id" ]] && was_present=true && break
     done
-    if [[ "$was_present" == false ]]; then
-        NEW_VBIOS_ENTRIES+=("$current_id")
-    fi
+    [[ "$was_present" == false ]] && NEW_VBIOS_ENTRIES+=("$current_id")
 done
 
-if ((${#NEW_VBIOS_ENTRIES[@]} > 0)); then
+if ((${#NEW_VBIOS_ENTRIES[@]})); then
     for previous_id in "${PREVIOUS_VBIOS_ENTRIES[@]}"; do
         still_present=false
         for current_id in "${CURRENT_VBIOS_ENTRIES[@]}"; do
-            if [[ "$previous_id" == "$current_id" ]]; then
-                still_present=true
-                break
-            fi
+            [[ "$previous_id" == "$current_id" ]] && still_present=true && break
         done
-        if [[ "$still_present" == true ]]; then
-            OLD_VBIOS_ENTRIES+=("$previous_id")
-        fi
+        [[ "$still_present" == true ]] && OLD_VBIOS_ENTRIES+=("$previous_id")
     done
 fi
 
 if ((${#NEW_VBIOS_ENTRIES[@]} == 0)); then
-    printf '\nNo new unique VBIOS boot entry was detected.\n'
-    printf 'Skipping old-entry cleanup to avoid removing an entry that may have been reused.\n'
+    printf '\nNo new unique VBIOS boot entry detected; skipping old-entry cleanup.\n'
 elif ((${#OLD_VBIOS_ENTRIES[@]} == 0)); then
-    printf '\nNo previous VBIOS boot entry was detected for cleanup.\n'
+    printf '\nNo previous VBIOS entry detected for cleanup.\n'
 else
     printf '\n===== PREVIOUS VBIOS ENTRY CLEANUP =====\n'
-    printf 'New VBIOS entry/entries detected:\n'
-    printf '  %s\n' "${NEW_VBIOS_ENTRIES[@]}"
-    printf '\nPrevious VBIOS entry/entries still present:\n'
-    printf '  %s\n' "${OLD_VBIOS_ENTRIES[@]}"
-
+    printf 'New entries:\n'; printf '  %s\n' "${NEW_VBIOS_ENTRIES[@]}"
+    printf 'Previous entries still present:\n'; printf '  %s\n' "${OLD_VBIOS_ENTRIES[@]}"
     if ((${#OLD_VBIOS_ENTRIES[@]} == 1)); then
         OLD_ENTRY_ID="${OLD_VBIOS_ENTRIES[0]}"
-        read -r -p "Delete the previous VBIOS entry '$OLD_ENTRY_ID'? [y/N]: " DELETE_OLD
-        case "$DELETE_OLD" in
-            y|Y|yes|YES)
-                sudo bootctl remove "$OLD_ENTRY_ID"
-                printf 'Removed previous entry: %s\n' "$OLD_ENTRY_ID"
-                ;;
-            *)
-                printf 'Keeping previous entry: %s\n' "$OLD_ENTRY_ID"
-                ;;
-        esac
+        if confirm_action "Delete previous VBIOS entry '$OLD_ENTRY_ID'?"; then
+            sudo bootctl remove "$OLD_ENTRY_ID"
+            printf 'Removed: %s\n' "$OLD_ENTRY_ID"
+        else
+            printf 'Keeping: %s\n' "$OLD_ENTRY_ID"
+        fi
     else
-        printf '\nEnter the exact old entry ID to delete, '
-        printf 'ALL to delete all listed old VBIOS entries, or press Enter to keep them.\n'
+        printf '\nEnter an exact old entry ID, ALL to delete all listed old VBIOS entries, or Enter to keep them.\n'
         read -r -p 'Selection: ' DELETE_SELECTION
         if [[ "$DELETE_SELECTION" == "ALL" || "$DELETE_SELECTION" == "all" ]]; then
             for OLD_ENTRY_ID in "${OLD_VBIOS_ENTRIES[@]}"; do
                 sudo bootctl remove "$OLD_ENTRY_ID"
-                printf 'Removed previous entry: %s\n' "$OLD_ENTRY_ID"
+                printf 'Removed: %s\n' "$OLD_ENTRY_ID"
             done
         elif [[ -n "$DELETE_SELECTION" ]]; then
             found=false
             for OLD_ENTRY_ID in "${OLD_VBIOS_ENTRIES[@]}"; do
-                if [[ "$DELETE_SELECTION" == "$OLD_ENTRY_ID" ]]; then
-                    found=true
-                    break
-                fi
+                [[ "$DELETE_SELECTION" == "$OLD_ENTRY_ID" ]] && found=true && break
             done
             [[ "$found" == true ]] || fail "Selection is not one of the detected old VBIOS entries: $DELETE_SELECTION"
             sudo bootctl remove "$DELETE_SELECTION"
-            printf 'Removed previous entry: %s\n' "$DELETE_SELECTION"
+            printf 'Removed: %s\n' "$DELETE_SELECTION"
         else
             printf 'Keeping all previous VBIOS entries.\n'
         fi
@@ -155,9 +140,8 @@ fi
 
 printf '\n===== FINAL SYSTEMD-BOOT ENTRIES =====\n'
 sudo bootctl list --no-pager
-
 printf '\nInstall/reconciliation commands completed.\n'
-printf 'Do not reboot until the generated override, normal EndeavourOS entry, and fallback entry are verified.\n'
-printf 'After reboot, verify: uname -r; nvidia-smi; sudo dmesg | grep -iE "vbios_override|GSP|RmInitAdapter"\n'
+printf 'Verify the generated override, normal OS entry, and fallback entry before rebooting.\n'
+printf 'After reboot: uname -r; nvidia-smi; sudo dmesg | grep -iE "vbios_override|GSP|RmInitAdapter"\n'
 printf 'Inspect offsets: nvidia-settings -q GPUPerfModes\n'
 printf '               nvidia-settings -q GPUMemoryTransferRateOffsetAllPerformanceLevels\n'

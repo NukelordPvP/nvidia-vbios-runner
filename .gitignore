@@ -1,27 +1,12 @@
-# VBIOS images and dumps
+# Local ROM images and generated loader artifacts
 *.rom
 *.bin
-*.rom.bak
-*.bin.bak
-*.rom.json
-*.bin.json
-
-# Generated loader output / local profiles
+*.vbi
 profile.json
-transaction.json
-fleet.json
-state/
-output/
-build/
+*.json.bak
 
-# Python / editor / OS artifacts
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-.env
-.env.*
-!.env.example
+# Local/editor state
 .DS_Store
-.idea/
-.vscode/
+*.swp
+*.swo
+*~

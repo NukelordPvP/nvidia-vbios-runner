@@ -1,24 +1,16 @@
 #!/usr/bin/env bash
-# Shared configuration for nvidia-vbios-runner.
-# Paths beginning with ~, ~/ or ~username/ are expanded automatically.
+# Shared interactive helpers for nvidia-vbios-runner.
+# Defaults are suggestions only; users can enter their own paths at runtime.
 
-# Resolve this repository regardless of the caller's working directory.
+set -Eeuo pipefail
+
 RUNNER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-# Expand shell-style home-directory prefixes in a path stored in a variable.
-# Bash does not perform tilde expansion after ordinary variable assignment.
 expand_path() {
-    local path="${1-}"
-    local username=""
-    local user_home=""
-
+    local path="${1-}" username="" user_home=""
     case "$path" in
-        '~')
-            path="${HOME:?HOME is not set}"
-            ;;
-        '~/'*)
-            path="${HOME:?HOME is not set}/${path:2}"
-            ;;
+        '~') path="${HOME:?HOME is not set}" ;;
+        '~/'*) path="${HOME:?HOME is not set}/${path:2}" ;;
         '~'*)
             username="${path#~}"
             username="${username%%/*}"
@@ -26,77 +18,120 @@ expand_path() {
                 path="${HOME:?HOME is not set}${path:1}"
             else
                 user_home="$(getent passwd "$username" | cut -d: -f6)"
-                if [[ -z "$user_home" ]]; then
+                [[ -n "$user_home" ]] || {
                     printf 'ERROR: Cannot expand home directory in path: %s\n' "$path" >&2
                     return 1
-                fi
+                }
                 path="${user_home}${path#~$username}"
             fi
             ;;
     esac
-
     printf '%s\n' "$path"
 }
 
-# Parent directory containing the separate Vix Editor and Vix Loader projects.
-NVIDIA_AUTOMATION_DIR="$(expand_path "${NVIDIA_AUTOMATION_DIR:-~/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia}")"
-
-# External tool project locations.
-EDITOR_DIR="$(expand_path "${EDITOR_DIR:-$NVIDIA_AUTOMATION_DIR/nvidia-vbios-vix-editor}")"
-LOADER_DIR="$(expand_path "${LOADER_DIR:-$NVIDIA_AUTOMATION_DIR/nvidia-linux-vbios-vix-loader}")"
-
-# Executable paths inside the external projects.
-EDITOR_NVBios="$(expand_path "${EDITOR_NVBios:-$EDITOR_DIR/nvbios}")"
-LOADER_NVBios="$(expand_path "${LOADER_NVBios:-$LOADER_DIR/nvbios}")"
-
-# ROM input/output locations.
-# ORIGINAL_ROM may point anywhere under ROM_DIR. If it is not explicitly set,
-# search ROM_DIR recursively for ORIGINAL_ROM_FILENAME. This allows organizing
-# ROMs in folders such as originals/, normalize-and-power-unlock/, etc.
-ROM_DIR="$(expand_path "${ROM_DIR:-~/VBIOS/rom/gpu-z/1}")"
-ORIGINAL_ROM_FILENAME="${ORIGINAL_ROM_FILENAME:-TU106-loader-e0end-power-unlock.bin}"
-
-if [[ -n "${ORIGINAL_ROM:-}" ]]; then
-    ORIGINAL_ROM="$(expand_path "$ORIGINAL_ROM")"
-else
-    ORIGINAL_ROM="$ROM_DIR/$ORIGINAL_ROM_FILENAME"
-    if [[ ! -f "$ORIGINAL_ROM" && -d "$ROM_DIR" ]]; then
-        mapfile -t _ROM_MATCHES < <(find "$ROM_DIR" -type f -name "$ORIGINAL_ROM_FILENAME" -print 2>/dev/null | sort)
-        if ((${#_ROM_MATCHES[@]} == 1)); then
-            ORIGINAL_ROM="${_ROM_MATCHES[0]}"
-        elif ((${#_ROM_MATCHES[@]} > 1)); then
-            printf 'ERROR: Found multiple files named %s under %s. Set ORIGINAL_ROM in common.sh to choose one:\n' \
-                "$ORIGINAL_ROM_FILENAME" "$ROM_DIR" >&2
-            printf '  %s\n' "${_ROM_MATCHES[@]}" >&2
-            return 1 2>/dev/null || exit 1
-        fi
-    fi
-fi
-
-# By default, write the modified ROM beside its source, preserving any ROM
-# subfolder structure. Set MODIFIED_ROM to place the output elsewhere.
-if [[ -n "${MODIFIED_ROM:-}" ]]; then
-    MODIFIED_ROM="$(expand_path "$MODIFIED_ROM")"
-else
-    _ROM_EXTENSION="${ORIGINAL_ROM##*.}"
-    _ROM_STEM="${ORIGINAL_ROM%.*}"
-    MODIFIED_ROM="${_ROM_STEM}-modified.${_ROM_EXTENSION}"
-fi
-
-# VBIOS edit configuration.
-MEMORY_OFFSET_MIN_MHZ="${MEMORY_OFFSET_MIN_MHZ:--4000}"
-
-# Loader/system configuration.
-DEVICE="${DEVICE:-0000:01:00.0}"
-DRIVER_SOURCE="$(expand_path "${DRIVER_SOURCE:-/usr/src/nvidia-620.73.04}")"
-BOOT_BACKEND="${BOOT_BACKEND:-systemd-boot}"
-INITRAMFS="${INITRAMFS:-dracut}"
-ESP="$(expand_path "${ESP:-/efi}")"
-OUTPUT_DIR_NAME="${OUTPUT_DIR_NAME:-TU106-loader-e0end-power-unlock-modified}"
-OUTPUT_DIR="$(expand_path "${OUTPUT_DIR:-$LOADER_DIR/$OUTPUT_DIR_NAME}")"
-PROFILE="$(expand_path "${PROFILE:-$OUTPUT_DIR/profile.json}")"
-
 fail() {
-    printf 'ERROR: %s\n' "$*" >&2
+    printf '\nERROR: %s\n' "$*" >&2
     exit 1
 }
+
+prompt_value() {
+    local __result_var="$1" prompt="$2" default="${3-}" answer=""
+    if [[ -n "$default" ]]; then
+        read -r -p "$prompt [$default]: " answer
+        answer="${answer:-$default}"
+    else
+        read -r -p "$prompt: " answer
+    fi
+    [[ -n "$answer" ]] || fail "A value is required for: $prompt"
+    printf -v "$__result_var" '%s' "$answer"
+}
+
+prompt_directory() {
+    local __result_var="$1" prompt="$2" default="$3" mode="${4:-existing}"
+    local answer expanded
+    prompt_value answer "$prompt" "$default"
+    expanded="$(expand_path "$answer")"
+    if [[ "$mode" == "existing" ]]; then
+        [[ -d "$expanded" ]] || fail "Directory does not exist: $expanded"
+    elif [[ "$mode" == "create" ]]; then
+        if [[ ! -d "$expanded" ]]; then
+            printf 'Directory does not exist: %s\n' "$expanded"
+            read -r -p "Create this directory? [y/N]: " create_answer
+            case "$create_answer" in
+                y|Y|yes|YES) mkdir -p -- "$expanded" ;;
+                *) fail "Output directory was not created." ;;
+            esac
+        fi
+    else
+        fail "Unknown directory prompt mode: $mode"
+    fi
+    printf -v "$__result_var" '%s' "$expanded"
+}
+
+prompt_file_path() {
+    local __result_var="$1" prompt="$2" default="$3"
+    local answer expanded
+    prompt_value answer "$prompt" "$default"
+    expanded="$(expand_path "$answer")"
+    printf -v "$__result_var" '%s' "$expanded"
+}
+
+select_file_from_tree() {
+    # Usage: select_file_from_tree RESULT_VAR SEARCH_ROOT DESCRIPTION
+    # Lists candidate ROM files recursively and requires an explicit selection.
+    local __result_var="$1" search_root="$2" description="$3"
+    local -a candidates=()
+    local choice custom_path expanded i
+    mapfile -t candidates < <(
+        find "$search_root" -type f \( \
+            -iname '*.rom' -o -iname '*.bin' -o -iname '*.vbi' \
+        \) -print 2>/dev/null | sort
+    )
+
+    printf '\n%s\n' "$description"
+    printf 'Search directory: %s\n' "$search_root"
+
+    if ((${#candidates[@]})); then
+        for i in "${!candidates[@]}"; do
+            printf '  %2d) %s\n' "$((i + 1))" "${candidates[$i]}"
+        done
+        printf '   0) Enter a different file path\n'
+        read -r -p 'Select a file by number: ' choice
+        [[ "$choice" =~ ^[0-9]+$ ]] || fail "Please enter a number."
+        if (( choice >= 1 && choice <= ${#candidates[@]} )); then
+            printf -v "$__result_var" '%s' "${candidates[$((choice - 1))]}"
+            return 0
+        elif (( choice != 0 )); then
+            fail "Selection is out of range."
+        fi
+    else
+        printf 'No ROM files were found in this directory.\n'
+        read -r -p 'Press Enter to enter a file path, or Ctrl+C to cancel: ' _
+    fi
+
+    read -r -p 'Enter the full source file path: ' custom_path
+    [[ -n "$custom_path" ]] || fail "No source file was selected."
+    expanded="$(expand_path "$custom_path")"
+    [[ -s "$expanded" ]] || fail "File does not exist or is empty: $expanded"
+    printf -v "$__result_var" '%s' "$expanded"
+}
+
+confirm_action() {
+    local prompt="$1" answer
+    read -r -p "$prompt [y/N]: " answer
+    case "$answer" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}
+
+# Suggested locations for the user's existing working copies.
+DEFAULT_AUTOMATION_DIR="~/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia"
+DEFAULT_EDITOR_DIR="$DEFAULT_AUTOMATION_DIR/nvidia-vbios-vix-editor"
+DEFAULT_LOADER_DIR="$DEFAULT_AUTOMATION_DIR/nvidia-linux-vbios-vix-loader"
+DEFAULT_ROM_ROOT="~/VBIOS/rom/gpu-z/1"
+
+# Shared hardware/system defaults. They are all prompted before use.
+DEFAULT_DEVICE="0000:01:00.0"
+DEFAULT_DRIVER_SOURCE="/usr/src/nvidia-620.73.04"
+DEFAULT_BOOT_BACKEND="systemd-boot"
+DEFAULT_INITRAMFS="dracut"
+DEFAULT_ESP="/efi"
+DEFAULT_MEMORY_OFFSET_MIN_MHZ="-4000"
