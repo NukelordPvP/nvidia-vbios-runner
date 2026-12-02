@@ -35,15 +35,20 @@ fail() {
 }
 
 prompt_value() {
-    local __result_var="$1" prompt="$2" default="${3-}" answer=""
+    local __result_var="$1" prompt="$2" default="${3-}"
+    local __prompt_value_answer=""
+
     if [[ -n "$default" ]]; then
-        read -r -p "$prompt [$default]: " answer
-        answer="${answer:-$default}"
+        read -r -p "$prompt [$default]: " __prompt_value_answer
+        __prompt_value_answer="${__prompt_value_answer:-$default}"
     else
-        read -r -p "$prompt: " answer
+        read -r -p "$prompt: " __prompt_value_answer
     fi
-    [[ -n "$answer" ]] || fail "A value is required for: $prompt"
-    printf -v "$__result_var" '%s' "$answer"
+
+    [[ -n "$__prompt_value_answer" ]] ||
+        fail "A value is required for: $prompt"
+
+    printf -v "$__result_var" '%s' "$__prompt_value_answer"
 }
 
 prompt_directory() {
@@ -116,6 +121,134 @@ select_file_from_tree() {
     printf -v "$__result_var" '%s' "$expanded"
 }
 
+
+detect_nvidia_gpus() {
+    # Output: one CSV record per NVIDIA GPU: index,name,pci.bus_id,uuid
+    if command -v nvidia-smi >/dev/null 2>&1; then
+        local nvidia_smi_output=""
+        if nvidia_smi_output="$(nvidia-smi --query-gpu=index,name,pci.bus_id,uuid --format=csv,noheader 2>/dev/null)" && [[ -n "$nvidia_smi_output" ]]; then
+            printf '%s\n' "$nvidia_smi_output"
+            return 0
+        fi
+    fi
+
+    if command -v lspci >/dev/null 2>&1; then
+        lspci -Dnn 2>/dev/null |
+            awk 'BEGIN { IGNORECASE=1 } /VGA compatible controller|3D controller|Display controller/ && /NVIDIA/ {
+                print NR-1 ", " $0 ", unknown, unknown"
+            }'
+        return 0
+    fi
+
+    return 1
+}
+
+gpu_folder_score() {
+    # Score how closely a system-folder name matches a detected GPU model.
+    local gpu_name="${1,,}" folder_name="${2,,}"
+    local token score=0
+    gpu_name="${gpu_name//nvidia/ }"
+    gpu_name="${gpu_name//geforce/ }"
+    gpu_name="${gpu_name//graphics/ }"
+    gpu_name="${gpu_name//gpu/ }"
+    gpu_name="${gpu_name//with/ }"
+    gpu_name="${gpu_name//design/ }"
+    gpu_name="${gpu_name//-/_}"
+    gpu_name="${gpu_name//./_}"
+    gpu_name="${gpu_name// /_}"
+    folder_name="${folder_name//-/_}"
+    folder_name="${folder_name//./_}"
+    folder_name="${folder_name// /_}"
+
+    local -A seen=()
+    IFS='_' read -r -a tokens <<< "$gpu_name"
+    for token in "${tokens[@]}"; do
+        [[ -n "$token" ]] || continue
+        case "$token" in
+            nvidia|geforce|graphics|gpu|with|design|mobile|device) continue ;;
+        esac
+        [[ ${#token} -ge 2 ]] || continue
+        [[ -n "${seen[$token]+x}" ]] && continue
+        seen[$token]=1
+        if [[ "$folder_name" == *"$token"* ]]; then
+            ((score += 1))
+        fi
+    done
+    printf '%s\n' "$score"
+}
+
+select_gpu_system_directory() {
+    # Usage: select_gpu_system_directory RESULT_VAR ROM_ROOT
+    local __result_var="$1" rom_root="$2"
+    local detected="" selected_gpu="" gpu_index="" gpu_name="" gpu_bus="" gpu_uuid=""
+    local line choice i best_score=0 score candidate
+    local -a gpu_records=() system_dirs=()
+
+    if detected="$(detect_nvidia_gpus)" && [[ -n "$detected" ]]; then
+        mapfile -t gpu_records <<< "$detected"
+    fi
+
+    if ((${#gpu_records[@]})); then
+        printf '\n===== DETECTED NVIDIA GPU(S) =====\n'
+        for i in "${!gpu_records[@]}"; do
+            printf '  %2d) %s\n' "$((i + 1))" "${gpu_records[$i]}"
+        done
+
+        if ((${#gpu_records[@]} == 1)); then
+            line="${gpu_records[0]}"
+            IFS=',' read -r gpu_index gpu_name gpu_bus gpu_uuid <<< "$line"
+            gpu_name="${gpu_name# }"
+            gpu_name="${gpu_name%$'\r'}"
+            selected_gpu="$gpu_name"
+        else
+            read -r -p 'Select the GPU to build a VBIOS for (number): ' choice
+            [[ "$choice" =~ ^[0-9]+$ ]] || fail "Please enter a GPU number."
+            (( choice >= 1 && choice <= ${#gpu_records[@]} )) ||
+                fail "GPU selection is out of range."
+            line="${gpu_records[$((choice - 1))]}"
+            IFS=',' read -r gpu_index gpu_name gpu_bus gpu_uuid <<< "$line"
+            gpu_name="${gpu_name# }"
+            gpu_name="${gpu_name%$'\r'}"
+            selected_gpu="$gpu_name"
+        fi
+    else
+        printf '\nWARNING: NVIDIA GPU detection was unavailable (nvidia-smi/lspci).\n'
+        read -r -p 'GPU model name for matching its ROM folder (leave blank to choose manually): ' selected_gpu
+    fi
+
+    mapfile -t system_dirs < <(find "$rom_root" -mindepth 1 -maxdepth 1 -type d -print | sort)
+    ((${#system_dirs[@]})) || fail "No system-specific directories were found under: $rom_root"
+
+    local best_dir="" best_score=0
+    if [[ -n "$selected_gpu" ]]; then
+        for candidate in "${system_dirs[@]}"; do
+            score="$(gpu_folder_score "$selected_gpu" "$(basename -- "$candidate")")"
+            if (( score > best_score )); then
+                best_score="$score"
+                best_dir="$candidate"
+            fi
+        done
+    fi
+
+    if [[ -n "$best_dir" && "$best_score" -gt 0 ]]; then
+        printf '\nBest matching GPU ROM directory:\n  %s\n' "$best_dir"
+        if confirm_action "Use this directory for the detected GPU ($selected_gpu)?"; then
+            printf -v "$__result_var" '%s' "$best_dir"
+            return 0
+        fi
+    fi
+
+    printf '\nAvailable GPU/system ROM directories:\n'
+    for i in "${!system_dirs[@]}"; do
+        printf '  %2d) %s\n' "$((i + 1))" "$(basename -- "${system_dirs[$i]}")"
+    done
+    read -r -p 'Select the directory to work within (number): ' choice
+    [[ "$choice" =~ ^[0-9]+$ ]] || fail "Please enter a directory number."
+    (( choice >= 1 && choice <= ${#system_dirs[@]} )) ||
+        fail "Directory selection is out of range."
+    printf -v "$__result_var" '%s' "${system_dirs[$((choice - 1))]}"
+}
+
 confirm_action() {
     local prompt="$1" answer
     read -r -p "$prompt [y/N]: " answer
@@ -124,9 +257,15 @@ confirm_action() {
 
 # Suggested locations for the user's existing working copies.
 DEFAULT_AUTOMATION_DIR="~/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia"
-DEFAULT_EDITOR_DIR="$DEFAULT_AUTOMATION_DIR/nvidia-vbios-vix-editor"
-DEFAULT_LOADER_DIR="$DEFAULT_AUTOMATION_DIR/nvidia-linux-vbios-vix-loader"
-DEFAULT_ROM_ROOT="~/VBIOS/rom/gpu-z/1"
+# Tool/project locations are configured here and are NOT prompted at runtime.
+# Change these two settings if the Vix projects are installed elsewhere.
+EDITOR_DIR="$DEFAULT_AUTOMATION_DIR/nvidia-vbios-vix-editor"
+LOADER_DIR="$DEFAULT_AUTOMATION_DIR/nvidia-linux-vbios-vix-loader"
+EDITOR_NVBios="$EDITOR_DIR/nvbios"
+LOADER_NVBios="$LOADER_DIR/nvbios"
+
+# User-selectable ROM locations are prompted for by build.sh/install.sh.
+DEFAULT_ROM_ROOT="~/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia/roms"
 
 # Shared hardware/system defaults. They are all prompted before use.
 DEFAULT_DEVICE="0000:01:00.0"
