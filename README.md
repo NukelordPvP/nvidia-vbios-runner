@@ -22,25 +22,25 @@ This repository contains the runner scripts only. It does not vendor, copy, or m
 
 ## External project paths
 
-The scripts default to these local working copies:
+The scripts default to these per-user paths, using `~` so the repository is portable across Linux accounts and machines:
 
 ```text
-/home/nuketop/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia/nvidia-vbios-vix-editor/
-/home/nuketop/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia/nvidia-linux-vbios-vix-loader/
+~/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia/nvidia-vbios-vix-editor/
+~/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia/nvidia-linux-vbios-vix-loader/
 ```
 
 The source and generated ROM defaults are:
 
 ```text
-/home/nuketop/VBIOS/rom/gpu-z/1/TU106-loader-e0end-power-unlock.bin
-/home/nuketop/VBIOS/rom/gpu-z/1/TU106-loader-e0end-power-unlock-modified.bin
+~/VBIOS/rom/gpu-z/1/TU106-loader-e0end-power-unlock.bin
+~/VBIOS/rom/gpu-z/1/TU106-loader-e0end-power-unlock-modified.bin
 ```
 
-All shared defaults are centralized in `common.sh`. Edit that file to change the paths or hardware/system defaults for this machine. You can also override individual values with environment variables. For example:
+All shared defaults are centralized in `common.sh`. The defaults use `~` rather than a hard-coded username or `/home/...` path, so they resolve against the account running the scripts. Edit that file or use environment-variable overrides to change paths on another machine. You can also override individual values with environment variables. Path variables automatically expand `~`, `~/...`, and `~username/...` prefixes; this is handled explicitly because Bash does not expand tildes stored in variables. For example:
 
 ```bash
-EDITOR_DIR="/path/to/nvidia-vbios-vix-editor" ./build.sh
-LOADER_DIR="/path/to/nvidia-linux-vbios-vix-loader" ./install.sh
+EDITOR_DIR="~/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia/nvidia-vbios-vix-editor" ./build.sh
+LOADER_DIR="~/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia/nvidia-linux-vbios-vix-loader" ./install.sh
 ```
 
 Supported overrides:

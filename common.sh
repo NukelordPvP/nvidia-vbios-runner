@@ -1,41 +1,72 @@
 #!/usr/bin/env bash
 # Shared configuration for nvidia-vbios-runner.
-# Override any default by exporting the corresponding variable before running
-# build.sh or install.sh, or edit the defaults in this file.
+# Paths beginning with ~, ~/ or ~username/ are expanded automatically.
 
-# Resolve the repository directory from this file, not the caller's working directory.
+# Resolve this repository regardless of the caller's working directory.
 RUNNER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
+# Expand shell-style home-directory prefixes in a path stored in a variable.
+# Bash does not perform tilde expansion after ordinary variable assignment.
+expand_path() {
+    local path="${1-}"
+    local username=""
+    local user_home=""
+
+    case "$path" in
+        '~')
+            path="${HOME:?HOME is not set}"
+            ;;
+        '~/'*)
+            path="${HOME:?HOME is not set}/${path:2}"
+            ;;
+        '~'*)
+            username="${path#~}"
+            username="${username%%/*}"
+            if [[ -z "$username" ]]; then
+                path="${HOME:?HOME is not set}${path:1}"
+            else
+                user_home="$(getent passwd "$username" | cut -d: -f6)"
+                if [[ -z "$user_home" ]]; then
+                    printf 'ERROR: Cannot expand home directory in path: %s\n' "$path" >&2
+                    return 1
+                fi
+                path="${user_home}${path#~$username}"
+            fi
+            ;;
+    esac
+
+    printf '%s\n' "$path"
+}
+
 # Parent directory containing the separate Vix Editor and Vix Loader projects.
-NVIDIA_AUTOMATION_DIR="${NVIDIA_AUTOMATION_DIR:-/home/nuketop/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia}"
+NVIDIA_AUTOMATION_DIR="$(expand_path "${NVIDIA_AUTOMATION_DIR:-~/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia}")"
 
 # External tool project locations.
-EDITOR_DIR="${EDITOR_DIR:-$NVIDIA_AUTOMATION_DIR/nvidia-vbios-vix-editor}"
-LOADER_DIR="${LOADER_DIR:-$NVIDIA_AUTOMATION_DIR/nvidia-linux-vbios-vix-loader}"
+EDITOR_DIR="$(expand_path "${EDITOR_DIR:-$NVIDIA_AUTOMATION_DIR/nvidia-vbios-vix-editor}")"
+LOADER_DIR="$(expand_path "${LOADER_DIR:-$NVIDIA_AUTOMATION_DIR/nvidia-linux-vbios-vix-loader}")"
 
 # Executable paths inside the external projects.
-EDITOR_NVBios="${EDITOR_NVBios:-$EDITOR_DIR/nvbios}"
-LOADER_NVBios="${LOADER_NVBios:-$LOADER_DIR/nvbios}"
+EDITOR_NVBios="$(expand_path "${EDITOR_NVBios:-$EDITOR_DIR/nvbios}")"
+LOADER_NVBios="$(expand_path "${LOADER_NVBios:-$LOADER_DIR/nvbios}")"
 
 # ROM input/output locations.
-ROM_DIR="${ROM_DIR:-/home/nuketop/VBIOS/rom/gpu-z/1}"
-ORIGINAL_ROM="${ORIGINAL_ROM:-$ROM_DIR/TU106-loader-e0end-power-unlock.bin}"
-MODIFIED_ROM="${MODIFIED_ROM:-$ROM_DIR/TU106-loader-e0end-power-unlock-modified.bin}"
+ROM_DIR="$(expand_path "${ROM_DIR:-~/VBIOS/rom/gpu-z/1}")"
+ORIGINAL_ROM="$(expand_path "${ORIGINAL_ROM:-$ROM_DIR/TU106-loader-e0end-power-unlock.bin}")"
+MODIFIED_ROM="$(expand_path "${MODIFIED_ROM:-$ROM_DIR/TU106-loader-e0end-power-unlock-modified.bin}")"
 
 # VBIOS edit configuration.
 MEMORY_OFFSET_MIN_MHZ="${MEMORY_OFFSET_MIN_MHZ:--4000}"
 
 # Loader/system configuration.
 DEVICE="${DEVICE:-0000:01:00.0}"
-DRIVER_SOURCE="${DRIVER_SOURCE:-/usr/src/nvidia-620.73.04}"
+DRIVER_SOURCE="$(expand_path "${DRIVER_SOURCE:-/usr/src/nvidia-620.73.04}")"
 BOOT_BACKEND="${BOOT_BACKEND:-systemd-boot}"
 INITRAMFS="${INITRAMFS:-dracut}"
-ESP="${ESP:-/efi}"
+ESP="$(expand_path "${ESP:-/efi}")"
 OUTPUT_DIR_NAME="${OUTPUT_DIR_NAME:-TU106-loader-e0end-power-unlock-modified}"
-OUTPUT_DIR="${OUTPUT_DIR:-$LOADER_DIR/$OUTPUT_DIR_NAME}"
-PROFILE="${PROFILE:-$OUTPUT_DIR/profile.json}"
+OUTPUT_DIR="$(expand_path "${OUTPUT_DIR:-$LOADER_DIR/$OUTPUT_DIR_NAME}")"
+PROFILE="$(expand_path "${PROFILE:-$OUTPUT_DIR/profile.json}")"
 
-# Shared error helper.
 fail() {
     printf 'ERROR: %s\n' "$*" >&2
     exit 1
