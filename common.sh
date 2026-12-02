@@ -50,9 +50,38 @@ EDITOR_NVBios="$(expand_path "${EDITOR_NVBios:-$EDITOR_DIR/nvbios}")"
 LOADER_NVBios="$(expand_path "${LOADER_NVBios:-$LOADER_DIR/nvbios}")"
 
 # ROM input/output locations.
+# ORIGINAL_ROM may point anywhere under ROM_DIR. If it is not explicitly set,
+# search ROM_DIR recursively for ORIGINAL_ROM_FILENAME. This allows organizing
+# ROMs in folders such as originals/, normalize-and-power-unlock/, etc.
 ROM_DIR="$(expand_path "${ROM_DIR:-~/VBIOS/rom/gpu-z/1}")"
-ORIGINAL_ROM="$(expand_path "${ORIGINAL_ROM:-$ROM_DIR/TU106-loader-e0end-power-unlock.bin}")"
-MODIFIED_ROM="$(expand_path "${MODIFIED_ROM:-$ROM_DIR/TU106-loader-e0end-power-unlock-modified.bin}")"
+ORIGINAL_ROM_FILENAME="${ORIGINAL_ROM_FILENAME:-TU106-loader-e0end-power-unlock.bin}"
+
+if [[ -n "${ORIGINAL_ROM:-}" ]]; then
+    ORIGINAL_ROM="$(expand_path "$ORIGINAL_ROM")"
+else
+    ORIGINAL_ROM="$ROM_DIR/$ORIGINAL_ROM_FILENAME"
+    if [[ ! -f "$ORIGINAL_ROM" && -d "$ROM_DIR" ]]; then
+        mapfile -t _ROM_MATCHES < <(find "$ROM_DIR" -type f -name "$ORIGINAL_ROM_FILENAME" -print 2>/dev/null | sort)
+        if ((${#_ROM_MATCHES[@]} == 1)); then
+            ORIGINAL_ROM="${_ROM_MATCHES[0]}"
+        elif ((${#_ROM_MATCHES[@]} > 1)); then
+            printf 'ERROR: Found multiple files named %s under %s. Set ORIGINAL_ROM in common.sh to choose one:\n' \
+                "$ORIGINAL_ROM_FILENAME" "$ROM_DIR" >&2
+            printf '  %s\n' "${_ROM_MATCHES[@]}" >&2
+            return 1 2>/dev/null || exit 1
+        fi
+    fi
+fi
+
+# By default, write the modified ROM beside its source, preserving any ROM
+# subfolder structure. Set MODIFIED_ROM to place the output elsewhere.
+if [[ -n "${MODIFIED_ROM:-}" ]]; then
+    MODIFIED_ROM="$(expand_path "$MODIFIED_ROM")"
+else
+    _ROM_EXTENSION="${ORIGINAL_ROM##*.}"
+    _ROM_STEM="${ORIGINAL_ROM%.*}"
+    MODIFIED_ROM="${_ROM_STEM}-modified.${_ROM_EXTENSION}"
+fi
 
 # VBIOS edit configuration.
 MEMORY_OFFSET_MIN_MHZ="${MEMORY_OFFSET_MIN_MHZ:--4000}"

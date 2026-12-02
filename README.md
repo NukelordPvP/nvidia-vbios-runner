@@ -22,7 +22,7 @@ This repository contains the runner scripts only. It does not vendor, copy, or m
 
 ## External project paths
 
-The scripts default to these per-user paths, using `~` so the repository is portable across Linux accounts and machines:
+The scripts default to these local working copies:
 
 ```text
 ~/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia/nvidia-vbios-vix-editor/
@@ -36,7 +36,7 @@ The source and generated ROM defaults are:
 ~/VBIOS/rom/gpu-z/1/TU106-loader-e0end-power-unlock-modified.bin
 ```
 
-All shared defaults are centralized in `common.sh`. The defaults use `~` rather than a hard-coded username or `/home/...` path, so they resolve against the account running the scripts. Edit that file or use environment-variable overrides to change paths on another machine. You can also override individual values with environment variables. Path variables automatically expand `~`, `~/...`, and `~username/...` prefixes; this is handled explicitly because Bash does not expand tildes stored in variables. For example:
+All shared defaults are centralized in `common.sh`. Edit that file to change the paths or hardware/system defaults for this machine. You can also override individual values with environment variables. Path variables automatically expand `~`, `~/...`, and `~username/...` prefixes; this is handled explicitly because Bash does not expand tildes stored in variables. For example:
 
 ```bash
 EDITOR_DIR="~/Scripts/Sheets/Linux-Devices-Distro-Cfg/-Automation/nvidia/nvidia-vbios-vix-editor" ./build.sh
@@ -50,12 +50,36 @@ Supported overrides:
 - `NVIDIA_AUTOMATION_DIR`
 - `EDITOR_DIR` and `LOADER_DIR`
 - `EDITOR_NVBios` and `LOADER_NVBios` (the actual CLI executable paths)
-- `ROM_DIR`, `ORIGINAL_ROM`, and `MODIFIED_ROM`
+- `ROM_DIR`, `ORIGINAL_ROM`, `ORIGINAL_ROM_FILENAME`, and `MODIFIED_ROM`
 - `MEMORY_OFFSET_MIN_MHZ`
 - `DEVICE`, `DRIVER_SOURCE`, `BOOT_BACKEND`, `INITRAMFS`, and `ESP`
 - `OUTPUT_DIR_NAME`, `OUTPUT_DIR`, and `PROFILE`
 
 `build.sh` and `install.sh` both source `common.sh`, so shared paths and settings are defined in one place rather than duplicated. The scripts can still be overridden per invocation through exported environment variables.
+
+
+### Organizing ROMs in subfolders
+
+`ROM_DIR` is a root directory, not a requirement that every ROM live directly inside it. If `ORIGINAL_ROM` is not explicitly configured, `common.sh` searches `ROM_DIR` recursively for `ORIGINAL_ROM_FILENAME` (default: `TU106-loader-e0end-power-unlock.bin`). For example, this layout is supported:
+
+```text
+~/VBIOS/rom/gpu-z/1/
+├── originals/
+│   └── TU106-loader-e0end-power-unlock.bin
+├── normalize-and-power-unlock/
+│   └── TU106-loader-e0end-power-unlock.bin
+└── other-experiments/
+    └── another-image.rom
+```
+
+If exactly one matching original filename is found, it is selected automatically. If multiple matches are found, the script stops and asks you to set `ORIGINAL_ROM` explicitly in `common.sh` (or export it before running `build.sh`) rather than silently selecting the wrong ROM. The generated `-modified` ROM is written beside the selected source by default, preserving the subfolder organization. You can set `MODIFIED_ROM` to choose a different output location.
+
+Example explicit paths in `common.sh`:
+
+```bash
+ORIGINAL_ROM="~/VBIOS/rom/gpu-z/1/normalize-and-power-unlock/TU106-loader-e0end-power-unlock.bin"
+MODIFIED_ROM="~/VBIOS/rom/gpu-z/1/normalize-and-power-unlock-modified/TU106-loader-e0end-power-unlock-modified.bin"
+```
 
 ## Requirements
 
