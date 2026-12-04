@@ -115,17 +115,14 @@ payload_stem="${payload_name%.*}"
 
 default_output_dir="$LOADER_DIR/${payload_stem}-profile"
 
-# The Loader creates this directory itself.
-# Do not pre-create it.
+# Reuse the output directory if it already exists.
+# The Vix Loader is responsible for overwriting its generated files.
 prompt_value OUTPUT_DIR \
     "Output directory for generated loader profile and files" \
     "$default_output_dir"
 
 OUTPUT_DIR="$(expand_path "$OUTPUT_DIR")"
 PROFILE="$OUTPUT_DIR/profile.json"
-
-[[ ! -e "$OUTPUT_DIR" ]] \
-    || fail "Output directory already exists. Choose a new, nonexistent directory: $OUTPUT_DIR"
 
 OUTPUT_PARENT="$(dirname -- "$OUTPUT_DIR")"
 
