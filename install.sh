@@ -198,7 +198,7 @@ printf '\n===== PREPARE VIX LOADER =====\n'
 printf 'Production preparation requires root privileges.\n'
 printf 'Generated files will be transferred to %s afterward.\n\n' "$INSTALL_USER"
 
-if sudo "$LOADER_NVBios" system prepare \
+if sudo "$LOADER_NVBios" system prepare --overwrite \
     --device "$DEVICE" \
     "$MODIFIED_ROM" \
     --driver-source "$DRIVER_SOURCE" \
